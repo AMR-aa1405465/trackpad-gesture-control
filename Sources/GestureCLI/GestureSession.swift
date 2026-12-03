@@ -22,7 +22,7 @@ final class GestureSession {
     private(set) var hotkeyFailures: [HotkeyFailure] = []
 
     /// - Parameter debug: when false the session prints nothing (gesture/action logs are off).
-    init(store: ConfigurationStore, factory: ActionFactory, debug: Bool) {
+    init(store: ConfigurationStore, factory: ActionFactory, debug: Bool, reopensOnWake: Bool) {
         self.store = store
         self.debug = debug
         lock = InstanceLock(url: store.url.deletingLastPathComponent().appendingPathComponent("instance.lock"))
@@ -30,7 +30,8 @@ final class GestureSession {
         dispatcher = ActionDispatcher(log: debug
             ? { print("\r[gesture] " + $0.replacingOccurrences(of: "Gesture: ", with: "")) }
             : { _ in })
-        engine = PipelineBuilder.makeEngine(handler: dispatcher)
+        engine = PipelineBuilder.makeEngine(
+            handler: dispatcher, source: MultitouchTouchSource(reopensOnWake: reopensOnWake))
     }
 
     /// Starts listening if no other instance is. Returns quietly in config-only mode otherwise.

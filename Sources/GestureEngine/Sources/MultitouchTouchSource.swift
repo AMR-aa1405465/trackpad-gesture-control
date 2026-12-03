@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import GestureCore
 
 /// Reads raw multi-finger data from the trackpad through Apple's PRIVATE
@@ -62,9 +63,36 @@ public final class MultitouchTouchSource: TouchSource {
     // The C callback cannot capture context, so it reaches the live instance through this.
     private static weak var active: MultitouchTouchSource?
 
-    public init() {}
+    private let reopensOnWake: Bool
+    private var wakeObserver: NSObjectProtocol?
+
+    public init(reopensOnWake: Bool = true) {
+        self.reopensOnWake = reopensOnWake
+    }
 
     public func start() throws {
+        try openDevices()
+        // After sleep macOS invalidates the device handles; the callbacks silently stop.
+        // Re-open the devices on wake (needs the main run loop, which the CLI keeps running).
+        if reopensOnWake, wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.reopenAfterWake(attempt: 0) }
+        }
+    }
+
+    private func reopenAfterWake(attempt: Int) {
+        // The trackpad takes a moment to come back; retry a few times.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 1.5 : 2.0)) { [weak self] in
+            guard let self = self, self.wakeObserver != nil else { return }
+            self.closeDevices()
+            do { try self.openDevices() } catch {
+                if attempt < 8 { self.reopenAfterWake(attempt: attempt + 1) }
+            }
+        }
+    }
+
+    private func openDevices() throws {
         guard let h = dlopen(
             "/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW
         ) else { throw SourceError.frameworkUnavailable }
@@ -98,6 +126,12 @@ public final class MultitouchTouchSource: TouchSource {
     }
 
     public func stop() {
+        if let o = wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        wakeObserver = nil
+        closeDevices()
+    }
+
+    private func closeDevices() {
         if let h = handle, let stopSym = dlsym(h, "MTDeviceStop") {
             let stopDevice = unsafeBitCast(stopSym, to: Stop.self)
             devices.forEach { stopDevice($0) }

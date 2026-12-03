@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import IOKit
 import GestureCore
 import GestureEngine
 import GestureActions
@@ -19,11 +20,14 @@ enum PipelineBuilder {
 /// started with `debug`; reloads the config file automatically when it changes.
 struct RunCommand: Command {
     let session: GestureSession
+    let managedByLaunchAgent: Bool
     let name = "run"
     let summary = "Listen in the background, no menu (used by start-at-login)"
     let usage = "run"
 
     func run(_ args: Arguments) throws {
+        // Snapshot before opening devices so a connection during startup is detected too.
+        var knownTrackpads = managedByLaunchAgent ? connectedTrackpadIDs() : nil
         try session.start()
         guard session.isListening else {
             if session.debug { print("Another instance is already listening; exiting.") }
@@ -36,8 +40,54 @@ struct RunCommand: Command {
             print("Listening in the background (debug). Ctrl+C to quit.")
             session.hotkeyFailures.forEach { print("Shortcut \($0.hotkey.text) not registered: \($0.reason)") }
         }
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in session.reloadIfConfigChanged() }
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+            session.reloadIfConfigChanged()
+            guard managedByLaunchAgent, let currentTrackpads = connectedTrackpadIDs() else { return }
+            if let knownTrackpads, !currentTrackpads.isSubset(of: knownTrackpads) {
+                relaunchListener(reason: "Trackpad connected.")
+            }
+            knownTrackpads = currentTrackpads
+        }
+        if managedByLaunchAgent { restartAfterWake() }
         MainLoop.run()
+    }
+
+    private func restartAfterWake() {
+        let center = NSWorkspace.shared.notificationCenter
+        // A fresh process also resets private framework state that reopening devices can leave behind.
+        // Either notification can trigger recovery. The first scheduled exit ends this process.
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    relaunchListener(reason: "Trackpad wake detected.")
+                }
+            }
+        }
+    }
+
+    private func connectedTrackpadIDs() -> Set<UInt64>? {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault,
+            IOServiceMatching("AppleMultitouchDevice"), &iterator) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(iterator) }
+
+        // A Bluetooth reconnection can create a new registry entry with the same product name.
+        var ids: Set<UInt64> = []
+        while true {
+            let device = IOIteratorNext(iterator)
+            guard device != 0 else { break }
+            defer { IOObjectRelease(device) }
+            var id: UInt64 = 0
+            guard IORegistryEntryGetRegistryEntryID(device, &id) == KERN_SUCCESS else { return nil }
+            ids.insert(id)
+        }
+        return IOIteratorIsValid(iterator) != 0 ? ids : nil
+    }
+
+    private func relaunchListener(reason: String) -> Never {
+        fputs("\(reason) Relaunching the gesture listener.\n", stderr)
+        fflush(stderr)
+        exit(EXIT_FAILURE)
     }
 }
 

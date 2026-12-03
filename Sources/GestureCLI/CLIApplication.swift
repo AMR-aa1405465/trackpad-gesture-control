@@ -19,7 +19,10 @@ public enum CLIApplication {
         let factory = ActionFactory.standard()
 
         let router = CommandRouter()
-        let session = GestureSession(store: store, factory: factory, debug: debug)
+        let managedRun = args.first == "run"
+            && ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == LaunchAgentManager.label
+        let session = GestureSession(
+            store: store, factory: factory, debug: debug, reopensOnWake: !managedRun)
         let agent = LaunchAgentManager()
         router.defaultCommand = "start"
         router.register(StartCommand(
@@ -27,7 +30,7 @@ public enum CLIApplication {
             agent: agent,
             prompters: [ShortcutPrompter(), LaunchAppPrompter(catalog: AppCatalog()), ClickPrompter()]
         ))
-        router.register(RunCommand(session: session))
+        router.register(RunCommand(session: session, managedByLaunchAgent: managedRun))
         router.register(AutostartCommand(manager: agent))
         router.register(MonitorCommand())
         router.register(GesturesCommand())
